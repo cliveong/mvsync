@@ -149,3 +149,122 @@ def test_main_warns_but_returns_zero_without_ytdlp(monkeypatch, capsys, tmp_path
 
     assert bootstrap.main([]) == 0
     assert bootstrap.YTDLP_HINT in capsys.readouterr().out
+
+
+def test_parse_ytdlp_version_accepts_release_and_rejects_other_text():
+    import bootstrap
+
+    assert bootstrap.parse_ytdlp_version("2026.12.12") == (2026, 12, 12)
+    assert bootstrap.parse_ytdlp_version("nightly") is None
+
+
+def test_check_ytdlp_update_warns_when_the_installed_version_is_old(monkeypatch, capsys, tmp_path):
+    import bootstrap
+
+    portable = tmp_path / "tools" / "yt-dlp.exe"
+    portable.parent.mkdir(parents=True, exist_ok=True)
+    portable.write_bytes(b"old")
+    monkeypatch.setattr(bootstrap, "ROOT", tmp_path)
+    monkeypatch.setattr(bootstrap, "tool_version", lambda path: "2026.08.19")
+    monkeypatch.setattr(bootstrap, "latest_ytdlp_version", lambda: "2026.12.12")
+    monkeypatch.setattr(
+        bootstrap,
+        "download",
+        lambda url, dest: (_ for _ in ()).throw(AssertionError("download called")),
+    )
+
+    bootstrap.check_ytdlp_update(portable)
+
+    out = capsys.readouterr().out
+    assert "yt-dlp is out of date" in out
+    assert "2026.08.19" in out
+    assert "2026.12.12" in out
+    assert portable.read_bytes() == b"old"
+
+
+def test_check_ytdlp_update_is_quiet_when_current(monkeypatch, capsys, tmp_path):
+    import bootstrap
+
+    portable = tmp_path / "tools" / "yt-dlp.exe"
+    portable.parent.mkdir(parents=True, exist_ok=True)
+    portable.write_bytes(b"current")
+    monkeypatch.setattr(bootstrap, "ROOT", tmp_path)
+    monkeypatch.setattr(bootstrap, "tool_version", lambda path: "2026.12.12")
+    monkeypatch.setattr(bootstrap, "latest_ytdlp_version", lambda: "2026.12.12")
+
+    bootstrap.check_ytdlp_update(portable)
+
+    assert "out of date" not in capsys.readouterr().out
+
+
+def test_check_ytdlp_update_reuses_the_daily_release_lookup(monkeypatch, capsys, tmp_path):
+    import bootstrap
+
+    portable = tmp_path / "tools" / "yt-dlp.exe"
+    portable.parent.mkdir(parents=True, exist_ok=True)
+    portable.write_bytes(b"old")
+    monkeypatch.setattr(bootstrap, "ROOT", tmp_path)
+    clock = [1_000_000.0]
+    monkeypatch.setattr(bootstrap.time, "time", lambda: clock[0])
+    local = ["2026.08.19"]
+    latest = ["2026.12.12"]
+    lookups = []
+
+    def fake_latest() -> str:
+        lookups.append(latest[0])
+        return latest[0]
+
+    monkeypatch.setattr(bootstrap, "tool_version", lambda path: local[0])
+    monkeypatch.setattr(bootstrap, "latest_ytdlp_version", fake_latest)
+
+    bootstrap.check_ytdlp_update(portable)
+    assert "out of date" in capsys.readouterr().out
+    latest[0] = "2026.12.13"
+    local[0] = "2026.12.12"
+    bootstrap.check_ytdlp_update(portable)
+    assert lookups == ["2026.12.12"]
+    assert "out of date" not in capsys.readouterr().out
+
+    clock[0] += bootstrap.YTDLP_UPDATE_INTERVAL_S + 1
+    bootstrap.check_ytdlp_update(portable)
+    assert lookups == ["2026.12.12", "2026.12.13"]
+    assert "out of date" in capsys.readouterr().out
+
+
+def test_check_ytdlp_update_failure_is_silent_and_throttled(monkeypatch, capsys, tmp_path):
+    import bootstrap
+
+    portable = tmp_path / "tools" / "yt-dlp.exe"
+    portable.parent.mkdir(parents=True, exist_ok=True)
+    portable.write_bytes(b"old")
+    monkeypatch.setattr(bootstrap, "ROOT", tmp_path)
+    monkeypatch.setattr(bootstrap, "tool_version", lambda path: "2026.12.12")
+    lookups = []
+
+    def offline() -> str:
+        lookups.append(1)
+        raise OSError("offline")
+
+    monkeypatch.setattr(bootstrap, "latest_ytdlp_version", offline)
+
+    bootstrap.check_ytdlp_update(portable)
+    bootstrap.check_ytdlp_update(portable)
+    assert lookups == [1]
+    assert "out of date" not in capsys.readouterr().out
+
+
+def test_main_checks_the_installed_ytdlp(monkeypatch, tmp_path):
+    import bootstrap
+
+    ytdlp = tmp_path / "yt-dlp.exe"
+    checked = []
+    monkeypatch.setattr(bootstrap, "ensure_venv", lambda: tmp_path / "python.exe")
+    monkeypatch.setattr(bootstrap, "ensure_deps", lambda python, force: None)
+    monkeypatch.setattr(bootstrap.paths, "find_tool", lambda name, root=None: ytdlp)
+    monkeypatch.setattr(bootstrap, "ensure_mpv", lambda check_only=False: ytdlp)
+    monkeypatch.setattr(bootstrap, "ensure_ffmpeg", lambda check_only=False: ytdlp)
+    monkeypatch.setattr(bootstrap, "ensure_mpv_config", lambda ytdlp_arg: tmp_path / "mpv.conf")
+    monkeypatch.setattr(bootstrap, "check_ytdlp_update", lambda path: checked.append(path))
+
+    assert bootstrap.main([]) == 0
+    assert checked == [ytdlp]
