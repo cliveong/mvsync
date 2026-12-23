@@ -33,7 +33,7 @@ class MpvController:
         if mpv_path is None:
             raise MpvError("mpv not found; run bootstrap.py or install it")
         config_dir = paths.ensure_dir(paths.mpv_config_dir(self._root))
-        extra_args: dict[str, object] = {}
+        extra_args: dict[str, object] = {"hwdec": "auto-safe"}
         ytdlp = paths.find_tool("yt-dlp", self._root)
         if ytdlp is not None:
             extra_args["script_opts"] = [f"ytdl_hook-ytdl_path={ytdlp}"]
@@ -87,6 +87,10 @@ class MpvController:
     @property
     def eof_reached(self) -> bool:
         return bool(self._require().eof_reached)
+
+    @property
+    def seeking(self) -> bool:
+        return bool(self._require().seeking)
 
     def seek_absolute(self, seconds: float) -> None:
         self._require().seek(float(seconds), "absolute")

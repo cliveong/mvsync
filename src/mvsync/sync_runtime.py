@@ -48,7 +48,7 @@ TRACK_END_EPS_S = 1.0
 QUEUE_END_GRACE_S = 5.0
 MPV_START_TIMEOUT_S = 90.0
 SEEK_SETTLE_S = 0.4
-SETTLE_SEEK_TOLERANCE_S = 0.1
+SEEK_LATENCY_MAX_S = 5.0
 
 HOTKEYS = "q quit | r resync | [ ] offset -/+ 50ms | p player play/pause"
 
@@ -71,6 +71,47 @@ class VideoSwitch:
 
     track_id: str
     video_id: str
+
+
+class _SeekWatch:
+    """Never re-seek until mpv finishes the seek already in flight.
+
+    Slow videos (1440p AV1 with RTX VSR) can take over a second to seek while
+    mpv keeps reporting the pre-seek or target position. One seek at a time,
+    with the measured latency used as a lead, keeps the planner from cancelling
+    every seek before it lands.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.pending_until = 0.0
+        self.started_at: float | None = None
+        self.seen_seeking = False
+        self.latency_s = 0.0
+
+    def issued(self, now: float) -> None:
+        self.started_at = now
+        self.seen_seeking = False
+        self.pending_until = now + SEEK_SETTLE_S
+
+    def observe(self, now: float, seeking: bool) -> None:
+        if seeking and self.started_at is None:
+            self.started_at = now
+            self.pending_until = max(self.pending_until, now + SEEK_SETTLE_S)
+        if self.started_at is None:
+            return
+        if seeking:
+            self.seen_seeking = True
+        elif self.seen_seeking or now >= self.pending_until:
+            if self.seen_seeking:
+                self.latency_s = min(now - self.started_at, SEEK_LATENCY_MAX_S)
+            self.started_at = None
+            self.seen_seeking = False
+
+    def busy(self, now: float) -> bool:
+        return self.started_at is not None or now < self.pending_until
 
 
 class TrackPrep:
@@ -340,8 +381,7 @@ def _follow(
     rough_prev_wall: float | None = None
     rough_prev_video: float | None = None
     prep: TrackPrep | None = None
-    settle_target: float | None = None
-    settle_until = 0.0
+    seek_watch = _SeekWatch()
     try:
         while True:
             if stop_event is not None and stop_event.is_set():
@@ -379,8 +419,7 @@ def _follow(
                 last_rate = 1.0
                 idle_since = None
                 rough_prev_position = rough_prev_wall = rough_prev_video = None
-                settle_target = None
-                settle_until = 0.0
+                seek_watch.reset()
                 continue
 
             request = _next_switch(switches)
@@ -422,8 +461,7 @@ def _follow(
                     last_rate = 1.0
                     idle_since = None
                     rough_prev_position = rough_prev_wall = rough_prev_video = None
-                    settle_target = None
-                    settle_until = 0.0
+                    seek_watch.reset()
                     continue
 
             devlog.log(
@@ -460,24 +498,24 @@ def _follow(
                 alignment, offset, frozen, radio = _apply_prepared(
                     mpv, prepared, radio, position, stop_event=stop_event
                 )
-                settle_target = None
-                settle_until = 0.0
+                seek_watch.reset()
             if key == "r":
                 if alignment is not None:
                     target = target_video_s(alignment, position, offset)
                 else:
                     target = max(0.0, position)
                 mpv.seek_absolute(target)
-                settle_target = target
-                settle_until = time.monotonic() + SEEK_SETTLE_S
+                seek_watch.issued(time.monotonic())
                 print(f"[play] resynced to {target:.1f}s")
 
             try:
                 video_position = mpv.time_pos
                 video_eof = mpv.eof_reached
+                video_seeking = mpv.seeking
             except Exception:  # noqa: BLE001 - mpv was closed from its own window
                 print("[play] mpv closed; stopping")
                 break
+            seek_watch.observe(time.monotonic(), video_seeking)
             if alignment is None:
                 if rough_prev_position is not None and _track_wrapped(
                     rough_prev_position, position, state.duration_s
@@ -528,15 +566,21 @@ def _follow(
                     offset,
                     config,
                 )
-                # mpv can keep reporting its pre-seek position for a moment.
-                settle_now = time.monotonic()
-                if (
-                    settle_target is not None
-                    and settle_now < settle_until
-                    and action.seek_video_to_s is not None
-                    and abs(action.seek_video_to_s - settle_target) <= SETTLE_SEEK_TOLERANCE_S
-                ):
+                now_mono = time.monotonic()
+                if seek_watch.busy(now_mono) and action.seek_video_to_s is not None:
                     action = replace(action, seek_video_to_s=None)
+                if action.seek_video_to_s is not None and state.playing:
+                    action = replace(
+                        action,
+                        seek_video_to_s=_seek_with_lead(
+                            alignment,
+                            offset,
+                            position,
+                            video_position,
+                            action.seek_video_to_s,
+                            seek_watch.latency_s,
+                        ),
+                    )
                 devlog.log(
                     "plan",
                     spotify_s=round(position, 3),
@@ -548,10 +592,7 @@ def _follow(
                 )
                 last_rate = _apply(mpv, action, last_rate)
                 if action.seek_video_to_s is not None:
-                    settle_target = action.seek_video_to_s
-                    settle_until = time.monotonic() + SEEK_SETTLE_S
-                elif settle_target is not None and time.monotonic() >= settle_until:
-                    settle_target = None
+                    seek_watch.issued(time.monotonic())
 
             track_duration = (
                 alignment.track_duration_s if alignment is not None else state.duration_s
@@ -908,6 +949,26 @@ def _swap_video(
         fullscreen=fullscreen,
         elapsed_s=round(time.monotonic() - started, 2),
     )
+
+
+def _seek_with_lead(
+    alignment: Alignment,
+    offset_s: float,
+    position: float,
+    video_position: float,
+    seek_s: float,
+    lead_s: float,
+) -> float:
+    """Aim a sync seek past the current target by the measured mpv seek latency."""
+    if lead_s <= 0.0:
+        return seek_s
+    if alignment.hold_at(position, offset_s) is not None:
+        return seek_s
+    if alignment.skip_at(video_position) is not None:
+        return seek_s
+    if alignment.skip_at(alignment.spotify_to_video(position, offset_s)) is not None:
+        return seek_s
+    return min(seek_s + lead_s, alignment.video_duration_s)
 
 
 def _apply(mpv: MpvController, action, last_rate: float) -> float:

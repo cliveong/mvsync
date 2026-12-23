@@ -78,3 +78,9 @@ def test_start_uses_default_vsr_scale(monkeypatch, tmp_path):
     captured = start_captured(monkeypatch, tmp_path, {"rtx_vsr": True})
 
     assert captured["vf"] == "d3d11vpp=scale=2:scaling-mode=nvidia"
+
+
+def test_start_enables_safe_hardware_decoding(monkeypatch, tmp_path):
+    captured = start_captured(monkeypatch, tmp_path, {})
+
+    assert captured["hwdec"] == "auto-safe"

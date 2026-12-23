@@ -25,6 +25,7 @@ class FakeMpv:
         time_pos=0.0,
         eof_reached: bool = False,
         fullscreen: bool = False,
+        seeking: bool = False,
     ):
         self.paused = paused
         self.path = path
@@ -32,6 +33,7 @@ class FakeMpv:
         self.time_pos = time_pos
         self.eof_reached = eof_reached
         self.fullscreen = fullscreen
+        self.seeking = seeking
         self.calls: list[tuple] = []
 
     def start(self) -> None:
@@ -59,12 +61,85 @@ class FakeMpv:
         self.calls.append(("rate", rate))
 
 
+class SlowSeekMpv(FakeMpv):
+    """Fake mpv whose seeks echo the target immediately, then finish after a delay."""
+
+    def __init__(self, *, seek_latency_s: float, start_pos: float, **kwargs):
+        self._seeking = False
+        self._seek_latency_s = seek_latency_s
+        self._seek_started = 0.0
+        self._seek_target = float(start_pos)
+        self._play_base = float(start_pos)
+        self._play_started = time.monotonic()
+        super().__init__(time_pos=start_pos, **kwargs)
+
+    def _tick(self) -> None:
+        if self._seeking and time.monotonic() - self._seek_started >= self._seek_latency_s:
+            self._seeking = False
+            self._play_base = self._seek_target
+            self._play_started = self._seek_started + self._seek_latency_s
+
+    @property
+    def time_pos(self) -> float:
+        self._tick()
+        if self._seeking:
+            return self._seek_target
+        return self._play_base + (time.monotonic() - self._play_started)
+
+    @time_pos.setter
+    def time_pos(self, value: float) -> None:
+        self._seek_target = float(value)
+        self._play_base = float(value)
+        self._play_started = time.monotonic()
+
+    @property
+    def seeking(self) -> bool:
+        self._tick()
+        return self._seeking
+
+    @seeking.setter
+    def seeking(self, value: bool) -> None:
+        self._seeking = bool(value)
+
+    def seek_absolute(self, seconds: float) -> None:
+        super().seek_absolute(seconds)
+        self._seek_started = time.monotonic()
+        self._seek_target = float(seconds)
+        self._seeking = True
+
+
 class FakeBridge:
     def __init__(self, states: list[PlayerState | None]):
         self._states = list(states)
 
     def current(self):
         return self._states.pop(0) if self._states else None
+
+    def toggle_play_pause(self) -> bool:
+        return True
+
+
+class AdvancingBridge:
+    """Bridge whose single track advances with the wall clock until a deadline."""
+
+    def __init__(self, *, start_position_s: float, duration_s: float, run_for_s: float):
+        self._start_wall = time.time()
+        self._start_position_s = start_position_s
+        self._duration_s = duration_s
+        self._deadline = time.monotonic() + run_for_s
+        self.final_state: PlayerState | None = None
+
+    def current(self):
+        if time.monotonic() >= self._deadline:
+            return None
+        elapsed = time.time() - self._start_wall
+        self.final_state = make_state(
+            position_s=self._start_position_s + elapsed,
+            duration_s=self._duration_s,
+            playing=True,
+            updated_epoch_s=time.time(),
+        )
+        return self.final_state
 
     def toggle_play_pause(self) -> bool:
         return True
@@ -282,6 +357,29 @@ def test_follow_seeks_once_while_the_video_settles(tmp_path, monkeypatch):
     assert rc == 0
     assert len(seeks) == 1
     assert seeks[0][1] == pytest.approx(35.0, abs=0.1)
+
+
+def test_follow_does_not_reseek_while_mpv_finishes_a_slow_seek(tmp_path, monkeypatch):
+    import mvsync.sync_runtime as sr
+    from mvsync.sync_planner import PlannerConfig
+
+    monkeypatch.setattr(sr, "SEEK_SETTLE_S", 0.05)
+    monkeypatch.setattr(sr, "PlannerConfig", lambda: PlannerConfig(seek_threshold_s=0.1))
+    track_id = make_track_id("Artist", "Song")
+    alignment = make_alignment("vid", track_id)
+    mpv = SlowSeekMpv(seek_latency_s=0.15, start_pos=33.0)
+    mpv.seek_absolute(35.0)  # the video swap's seek is still in flight
+    bridge = AdvancingBridge(start_position_s=30.0, duration_s=180.0, run_for_s=0.9)
+
+    rc = sr._follow(bridge, mpv, track_id, alignment, 0.0, tmp_path, 0.02)
+
+    seeks = [call for call in mpv.calls if call[0] == "seek"]
+    final_position = bridge.final_state.position_s
+    final_error = abs(mpv.time_pos - (final_position + 5.0))
+    assert rc == 0
+    assert mpv.seeking is False
+    assert len(seeks) <= 2
+    assert final_error < 0.2
 
 
 def test_follow_still_pauses_during_a_seek_settle(tmp_path, monkeypatch):
