@@ -310,6 +310,86 @@ def test_score_gives_the_official_mv_phrase_bonus_once():
     )
 
 
+def test_rank_prefers_official_mv_over_clean_fan_reupload():
+    official = Candidate(
+        "QrxDetnioXA",
+        "NAYEON “BOY” M/V",
+        216.0,
+        "JYP Entertainment and 2 more",
+        "TWICE Official Shop: https://TWICE.lnk.to/Shop",
+    )
+    fan = Candidate(
+        "qrVByeFy5EE",
+        "NAYEON (나연) 'BOY' MV",
+        177.0,
+        "HIWISH and 6 more",
+        "NAYEON (나연) 'BOY' MV #NAYEON #TWICE #BOY Hello everyone! "
+        "This project was created with love as a way to support and promote "
+        "the song we love.",
+    )
+    ranked = rank_candidates([fan, official], 175.0, "Nayeon", "BOY")
+    assert ranked[0].video_id == "QrxDetnioXA"
+
+
+def test_rank_prefers_official_track_video_over_fan_mv():
+    official = Candidate(
+        "FoJ-CYXPuZ0",
+        'NAYEON "SHiVER" TRACK VIDEO',
+        156.0,
+        "JYP Entertainment and 2 more",
+        "TWICE Official Shop: https://TWICE.lnk.to/Shop",
+    )
+    fan = Candidate(
+        "MJeUjxjgaTQ",
+        "NAYEON “SHiVER” M/V",
+        157.0,
+        "BYHE LABELS and 6 more",
+        "NAYEON “SHiVER” M/V https://youtu.be/9jEqWJBePgA #NAYEON #TWICE #SHiVER "
+        "Hello everyone! This project was created with love as a way to support "
+        "and promote the song we love.",
+    )
+    ranked = rank_candidates([fan, official], 152.0, "Nayeon", "SHiVER")
+    assert ranked[0].video_id == "FoJ-CYXPuZ0"
+
+
+def test_content_priority_ranks_official_video_above_fan_mv():
+    from mvsync.mv_search import _content_priority
+
+    official_boy = Candidate(
+        "QrxDetnioXA",
+        "NAYEON “BOY” M/V",
+        216.0,
+        "JYP Entertainment and 2 more",
+        "TWICE Official Shop: https://TWICE.lnk.to/Shop",
+    )
+    fan_boy = Candidate(
+        "qrVByeFy5EE",
+        "NAYEON (나연) 'BOY' MV",
+        177.0,
+        "HIWISH and 6 more",
+        "NAYEON (나연) 'BOY' MV Hello everyone!",
+    )
+    official_shiver = Candidate(
+        "FoJ-CYXPuZ0",
+        'NAYEON "SHiVER" TRACK VIDEO',
+        156.0,
+        "JYP Entertainment and 2 more",
+        "TWICE Official Shop: https://TWICE.lnk.to/Shop",
+    )
+    assert _content_priority(official_boy, "Nayeon") == 4
+    assert _content_priority(fan_boy, "Nayeon") == 3
+    assert _content_priority(official_shiver, "Nayeon") == 4
+
+
+def test_duration_bonus_peaks_at_one_point_and_fades_by_ninety_seconds():
+    exact = Candidate("exact", "NAYEON BOY MV", 195.0, "Channel", "")
+    halfway = Candidate("half", "NAYEON BOY MV", 240.0, "Channel", "")
+    far = Candidate("far", "NAYEON BOY MV", 285.0, "Channel", "")
+    base = mv_search._score(far, 175.0, "Nayeon", "BOY")
+    assert mv_search._score(exact, 175.0, "Nayeon", "BOY") - base == pytest.approx(1.0)
+    assert mv_search._score(halfway, 175.0, "Nayeon", "BOY") - base == pytest.approx(0.5)
+
+
 def test_search_candidates_hides_the_ytdlp_console(tmp_path, monkeypatch):
     captured = {}
 

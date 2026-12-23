@@ -256,13 +256,26 @@ def _is_official_channel(candidate: Candidate, artist: str) -> bool:
     )
 
 
+def _is_official_upload(candidate: Candidate, artist: str) -> bool:
+    if _is_official_channel(candidate, artist) or _is_label_upload(candidate):
+        return True
+    return _has_word(candidate.title.lower(), "official") or _has_word(
+        candidate.description.lower(), "official"
+    )
+
+
 def _content_priority(candidate: Candidate, artist: str) -> int:
-    """MV first, then official audio, then official live, then everything else."""
+    """Official video first, then MV, then official audio, then official live."""
     text = candidate.title.lower()
     label_upload = _is_label_upload(candidate)
-    official = _is_official_channel(candidate, artist) or label_upload
+    official = _is_official_upload(candidate, artist)
     if any(_has_word(text, keyword) for keyword in VARIANT_KEYWORDS):
         return 1 if official and _has_word(text, "live") else 0
+    if official and (
+        any(_has_word(text, keyword) for keyword in MV_KEYWORDS)
+        or _has_word(text, "track video")
+    ):
+        return 4
     if any(_has_word(text, keyword) for keyword in MV_KEYWORDS):
         return 3
     if official and (
@@ -292,11 +305,15 @@ def _score(candidate: Candidate, track_duration_s: float, artist: str, title: st
         if channel_official and keyword == "audio":
             continue
         score -= 1.0 if channel_official and keyword == "live" else 2.0
-    if _has_word(text, "official") or _has_word(candidate.channel.lower(), "official"):
+    if (
+        _has_word(text, "official")
+        or _has_word(candidate.channel.lower(), "official")
+        or _has_word(candidate.description.lower(), "official")
+    ):
         score += 1.0
     if candidate.duration_s is not None:
         target = track_duration_s + 20.0
-        score += 2.0 - min(2.0, abs(candidate.duration_s - target) / 45.0)
+        score += 1.0 - min(1.0, abs(candidate.duration_s - target) / 90.0)
     return score
 
 
