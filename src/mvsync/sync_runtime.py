@@ -964,10 +964,11 @@ def _seek_with_lead(
         return seek_s
     if alignment.hold_at(position, offset_s) is not None:
         return seek_s
-    if alignment.skip_at(video_position) is not None:
-        return seek_s
-    if alignment.skip_at(alignment.spotify_to_video(position, offset_s)) is not None:
-        return seek_s
+    if position + offset_s >= alignment.anchors[0].spotify_s:
+        if alignment.skip_at(video_position) is not None:
+            return seek_s
+        if alignment.skip_at(alignment.spotify_to_video(position, offset_s)) is not None:
+            return seek_s
     return min(seek_s + lead_s, alignment.video_duration_s)
 
 

@@ -48,19 +48,27 @@ def _clamp_rate(rate: float) -> float:
     return max(MIN_PLAYBACK_RATE, min(MAX_PLAYBACK_RATE, rate))
 
 
+def _before_mapped_start(alignment: Alignment, spotify_position_s: float, offset_s: float) -> bool:
+    """True when the track position falls before the alignment's first anchor."""
+    return spotify_position_s + offset_s < alignment.anchors[0].spotify_s
+
+
 def target_video_s(alignment: Alignment, spotify_position_s: float, offset_s: float = 0.0) -> float:
     """Video position the alignment wants for a Spotify position.
 
     Targets landing inside a skip span snap to the span exit so the video is
-    never parked in a region the planner would immediately skip again.
+    never parked in a region the planner would immediately skip again. Before
+    a partial map's first anchor, the leading prefix is unobserved video rather
+    than a real skip, so the linear extrapolation is kept.
     """
     hold = alignment.hold_at(spotify_position_s, offset_s)
     if hold is not None:
         return hold.video_s
     target = alignment.spotify_to_video(spotify_position_s, offset_s)
-    skip = alignment.skip_at(target)
-    if skip is not None:
-        target = skip.video_end_s
+    if not _before_mapped_start(alignment, spotify_position_s, offset_s):
+        skip = alignment.skip_at(target)
+        if skip is not None:
+            target = skip.video_end_s
     return target
 
 
@@ -88,7 +96,11 @@ def plan(
         return SyncAction(pause_video=True, rate=1.0)
 
     skip = alignment.skip_at(state.video_position_s)
-    if skip is not None and target >= skip.video_start_s:
+    if (
+        skip is not None
+        and target >= skip.video_start_s
+        and not _before_mapped_start(alignment, state.spotify_position_s, offset_s)
+    ):
         return SyncAction(seek_video_to_s=skip.video_end_s, pause_video=False, rate=1.0)
 
     if state.video_paused:

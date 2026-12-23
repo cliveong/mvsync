@@ -121,6 +121,40 @@ def test_target_inside_trailing_skip_snaps_and_pauses():
     assert action.seek_video_to_s is None
 
 
+def partial_tail_alignment() -> Alignment:
+    return Alignment(
+        video_id="vid",
+        track_id="trk",
+        video_duration_s=156.0,
+        track_duration_s=153.0,
+        anchors=[Anchor(116.0, 0.0), Anchor(152.0, 37.0)],
+        skips=[
+            SkipSpan(0.0, 116.0, reason="leading", confidence=1.0),
+            SkipSpan(152.0, 156.0, reason="trailing", confidence=1.0),
+        ],
+    )
+
+
+def test_target_before_partial_map_start_extrapolates_into_leading_skip():
+    alignment = partial_tail_alignment()
+    target = target_video_s(alignment, 60.0, offset_s=-116.0)
+    assert target == pytest.approx(116.0 - 56.0 * 36.0 / 37.0)
+
+
+def test_plan_before_partial_map_start_follows_extrapolated_target_without_snapping():
+    alignment = partial_tail_alignment()
+    expected = 116.0 - 56.0 * 36.0 / 37.0
+    action = plan(SyncState(60.0, True, expected, False), alignment, offset_s=-116.0)
+    assert action.seek_video_to_s is None
+    assert action.pause_video is not True
+
+
+def test_plan_at_partial_map_start_still_skips_the_leading_prefix():
+    alignment = partial_tail_alignment()
+    action = plan(SyncState(116.0, True, 10.0, False), alignment, offset_s=-116.0)
+    assert action.seek_video_to_s == 116.0
+
+
 def test_paused_video_resumes_with_seek():
     action = plan(SyncState(50.0, True, 49.0, True), plain_alignment())
     assert action.pause_video is False

@@ -12,7 +12,7 @@ from mvsync import paths, video_choice
 from mvsync.align_store import make_track_id, save_alignment
 from mvsync.mv_search import Candidate
 from mvsync.player_smtc import PlayerState
-from mvsync.timeline import Alignment, Anchor
+from mvsync.timeline import Alignment, Anchor, SkipSpan
 
 
 class FakeMpv:
@@ -380,6 +380,39 @@ def test_follow_does_not_reseek_while_mpv_finishes_a_slow_seek(tmp_path, monkeyp
     assert mpv.seeking is False
     assert len(seeks) <= 2
     assert final_error < 0.2
+
+
+def test_seek_with_lead_applies_before_a_partial_map_start():
+    import mvsync.sync_runtime as sr
+
+    alignment = Alignment(
+        video_id="vid",
+        track_id="trk",
+        video_duration_s=156.0,
+        track_duration_s=153.0,
+        anchors=[Anchor(116.0, 0.0), Anchor(152.0, 37.0)],
+        skips=[
+            SkipSpan(0.0, 116.0, reason="leading", confidence=1.0),
+            SkipSpan(152.0, 156.0, reason="trailing", confidence=1.0),
+        ],
+    )
+    seek = sr._seek_with_lead(alignment, -116.0, 60.0, 130.0, 61.5, 0.4)
+    assert seek == pytest.approx(61.9)
+
+
+def test_seek_with_lead_is_suppressed_inside_a_real_skip():
+    import mvsync.sync_runtime as sr
+
+    alignment = Alignment(
+        video_id="vid",
+        track_id="trk",
+        video_duration_s=100.0,
+        track_duration_s=100.0,
+        anchors=[Anchor(0.0, 0.0), Anchor(100.0, 100.0)],
+        skips=[SkipSpan(30.0, 40.0, reason="internal", confidence=1.0)],
+    )
+    seek = sr._seek_with_lead(alignment, 0.0, 35.0, 35.0, 40.0, 0.4)
+    assert seek == 40.0
 
 
 def test_follow_still_pauses_during_a_seek_settle(tmp_path, monkeypatch):
